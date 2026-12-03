@@ -1,6 +1,6 @@
 ---
 name: shu-triage
-description: Check the SHU tasks in hand (in a clone, those of its repository) against GitHub and the deploy tags, then recommend what to work on. Use when the user asks what to work on next.
+description: Check the SHU tasks in hand (in a clone, those of its repository) against GitHub, the deploy tags, and every other page they link to, then recommend what to work on. Use when the user asks what to work on next.
 ---
 
 # shu-triage — recommend from facts, not from the list
@@ -27,8 +27,27 @@ marks the tasks whose copy may disagree with its source or with its own log.
    recommend, until you can say for each one, in one line, what work remains
    and whose move it is. For a `log-ahead` task, read its whole log
    (`shu show <id>`) first: the block holds only the last three entries.
-3. Bring each of those tasks up to date in SHU (the marks below say how), then
+   - An open pull request's line names who is asked to review, the latest
+     review of each reviewer, and whether the user's own review is started but
+     not submitted. `you` is the user. A request to the user, or an unsubmitted
+     review of theirs, makes it the user's move.
+3. For each of those tasks, read every page it links to that the script did not:
+   the refs on its `not looked up:` line, Linear, Slack, Notion, and any other
+   URL alike, and the URLs written in its body or log. Use your own tools (an MCP
+   server, `gh`, a fetch). A ticket, a thread, or a document often holds the
+   newest state: a ticket closed or reassigned, sub-issues or checklist items
+   still unfinished, a reply waiting on the user.
+   - A URL in the body or log that is not a ref: add it as a ref in step 4, so
+     the next run lists it.
+   - A page you cannot read (no tool for it, no access): name it in your answer
+     and judge the task as unchecked against it.
+   - When the body or log says a change is to go into code and no merged pull
+     request on the task shows it, check the default branch of a clone
+     (`git fetch`, then `git log` or `grep` on `origin/<default>`) before you
+     call that work remaining or done. Skip this for other tasks: it is slow.
+4. Bring each of those tasks up to date in SHU (the marks below say how), then
    recommend only tasks the user can start now, each with its remaining work.
+   A task that waits on the user's own decision goes in your answer as theirs to decide.
    Your answer also lists every marked task: its ID, its title, its mark, and the
    change you made (`open → done`) or why you left it.
 
@@ -60,10 +79,6 @@ Issues, and pull requests closed without merging, do not count toward a mark.
   `shu log <id> "status: open → waiting. <reason>. Previous note: <note>" --author shu-triage`
 - A task that a loop or another skill keeps (a registered review request, for
   example) is that owner's to write. Report its mark and leave the task as it is.
-- `not looked up:` lists refs the script cannot read (Linear, Slack, Notion, other URLs).
-  Look them up with your own tools before recommending that task, and for a
-  `waiting` task that waits on a reply. A task that waits on the user's own
-  decision goes in your answer as theirs to decide.
 - A task without refs has nothing to check it against, so it carries `blank` or
   `log-ahead` at most. Judge it from its body and log: if the work reads as
   finished, ask the user whether to close it.
