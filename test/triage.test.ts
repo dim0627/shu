@@ -17,7 +17,20 @@ const MERGED_ON = "2026-01-01";
 
 const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 
-type PrState = { state: "OPEN" | "MERGED" | "CLOSED"; draft?: boolean; base?: string; commit?: string };
+const VIEWER = "example-user";
+
+type PrState = {
+  state: "OPEN" | "MERGED" | "CLOSED";
+  draft?: boolean;
+  base?: string;
+  commit?: string;
+  // Logins asked to review; "team:<slug>" for a team
+  requested?: string[];
+  // The latest review of each reviewer: [login, state]
+  reviews?: [string, string][];
+  // Authors of pending reviews
+  pending?: string[];
+};
 type OwnPr = { number: number; title: string; created?: string; repo?: string };
 
 interface World {
@@ -59,7 +72,7 @@ if args[:2] == ["search", "prs"]:
     print(json.dumps(world["searchOpen"] if "--state" in args else world["searchMerged"]))
 elif args[:2] == ["api", "graphql"]:
     query = next(a for a in args if a.startswith("query="))
-    data, failed = {}, False
+    data, failed = {"viewer": {"login": world["viewer"]}}, False
     for alias, owner, name, number in re.findall(r'(n\\d+): repository\\(owner: "([^"]+)", name: "([^"]+)"\\).*?issueOrPullRequest\\(number: (\\d+)\\)', query):
         key = f"{owner}/{name}#{number}"
         node = {"defaultBranchRef": {"name": "main"}}
@@ -70,6 +83,12 @@ elif args[:2] == ["api", "graphql"]:
                 "mergedAt": "${MERGED_ON}T00:00:00Z" if pr["state"] == "MERGED" else None,
                 "baseRefName": pr.get("base", "main"),
                 "mergeCommit": {"oid": pr["commit"]} if pr.get("commit") else None,
+                "reviewRequests": {"nodes": [
+                    {"requestedReviewer": {"slug": r[5:]} if r.startswith("team:") else {"login": r}}
+                    for r in pr.get("requested", [])
+                ]},
+                "latestReviews": {"nodes": [{"state": st, "author": {"login": who}} for who, st in pr.get("reviews", [])]},
+                "pendingReviews": {"nodes": [{"author": {"login": who}} for who in pr.get("pending", [])]},
             }
         elif key in world["issues"]:
             node["issueOrPullRequest"] = {"__typename": "Issue", "state": world["issues"][key]}
@@ -130,6 +149,7 @@ async function triage(home: string, world: World = {}) {
       failFetch: world.failFetch ?? false,
       failTagContains: world.failTagContains ?? false,
       remotes: world.remotes ?? null,
+      viewer: VIEWER,
     }),
   );
   const config = join(dir, "config.json");
@@ -271,6 +291,44 @@ describe("shu-triage: merged and started", () => {
     expect(marks(stdout, id)).toBe("merged");
     expect(stdout).toContain(`${REPO}#1 merged ${MERGED_ON}\n`);
     expect(gitCalls).toBe("");
+  });
+});
+
+describe("shu-triage: reviews", () => {
+  test("an open pull request says who is asked to review, the reviews given, and whether the user's review is unsent", async () => {
+    const home = tempHome();
+    const id = await create(home, ticket({ refs: [`${REPO}#1`, `${REPO}#2`, `${REPO}#3`, `${REPO}#4`] }));
+
+    const { stdout, exitCode } = await triage(home, {
+      prs: {
+        [`${REPO}#1`]: {
+          state: "OPEN",
+          requested: ["example-reviewer", VIEWER, "team:example-team"],
+          reviews: [
+            ["other-reviewer", "APPROVED"],
+            [VIEWER, "CHANGES_REQUESTED"],
+            ["third-reviewer", "PENDING"],
+          ],
+          pending: [VIEWER],
+        },
+        // Someone else's pending review is not the user's to send
+        [`${REPO}#2`]: { state: "OPEN", pending: ["other-reviewer"] },
+        [`${REPO}#3`]: { state: "OPEN" },
+        // Once merged, who reviewed it no longer decides anything
+        [`${REPO}#4`]: { state: "MERGED", requested: ["example-reviewer"], reviews: [["other-reviewer", "APPROVED"]] },
+      },
+      deployConfig: false,
+    });
+
+    expect(exitCode).toBe(0);
+    expect(marks(stdout, id)).toBe("-");
+    expect(stdout).toContain(
+      `${REPO}#1 open; review requested from example-reviewer, you, team example-team;` +
+        " reviews: other-reviewer approved, you changes requested; your review is started but not submitted\n",
+    );
+    expect(stdout).toContain(`${REPO}#2 open\n`);
+    expect(stdout).toContain(`${REPO}#3 open\n`);
+    expect(stdout).toContain(`${REPO}#4 merged ${MERGED_ON}\n`);
   });
 });
 

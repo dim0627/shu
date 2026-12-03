@@ -20,6 +20,7 @@ import sys
 OPEN_PR_WINDOW_DAYS = 30
 MERGED_PR_WINDOW_DAYS = 14
 SEARCH_LIMIT = 200
+REVIEW_LIMIT = 20
 LOG_TAIL = 3
 ACTIVE = ("open", "waiting", "todo")
 AUTHOR = "shu-triage"
@@ -141,15 +142,20 @@ def fetch_states(pairs):
             f'n{i}: repository(owner: "{owner}", name: "{name}") {{'
             f" defaultBranchRef {{ name }}"
             f" issueOrPullRequest(number: {number}) {{ __typename"
-            f" ... on PullRequest {{ state isDraft mergedAt baseRefName mergeCommit {{ oid }} }}"
+            f" ... on PullRequest {{ state isDraft mergedAt baseRefName mergeCommit {{ oid }}"
+            f" reviewRequests(first: {REVIEW_LIMIT}) {{ nodes {{ requestedReviewer {{"
+            f" ... on User {{ login }} ... on Bot {{ login }} ... on Mannequin {{ login }} ... on Team {{ slug }} }} }} }}"
+            f" latestReviews(first: {REVIEW_LIMIT}) {{ nodes {{ state author {{ login }} }} }}"
+            f" pendingReviews: reviews(states: PENDING, first: {REVIEW_LIMIT}) {{ nodes {{ author {{ login }} }} }} }}"
             f" ... on Issue {{ state }} }} }}"
         )
-    code, out, err = run(["gh", "api", "graphql", "-f", "query=query {" + " ".join(parts) + "}"])
+    code, out, err = run(["gh", "api", "graphql", "-f", "query=query { viewer { login } " + " ".join(parts) + "}"])
     # gh exits non-zero when any alias fails, yet still prints the ones that resolved
     try:
         data = json.loads(out).get("data") or {}
     except json.JSONDecodeError:
         return {}, [f"GitHub lookup failed: {err.strip() or 'no output'}"]
+    viewer = (data.get("viewer") or {}).get("login")
     states, missing = {}, 0
     for i, pair in enumerate(pairs):
         node = data.get(f"n{i}")
@@ -165,9 +171,45 @@ def fetch_states(pairs):
             "base": item.get("baseRefName"),
             "default_branch": (node.get("defaultBranchRef") or {}).get("name"),
             "merge_commit": (item.get("mergeCommit") or {}).get("oid"),
+            "review": review_state(item, viewer),
         }
     problems = [f"GitHub lookup could not read {missing} of {len(pairs)} refs"] if missing else []
     return states, problems
+
+
+def review_state(item, viewer):
+    """Who is asked to review, the latest review of each reviewer, and whether the user's own review is started but not submitted."""
+
+    def name(login):
+        return "you" if login and login == viewer else (login or "ghost")
+
+    requested = []
+    for node in (item.get("reviewRequests") or {}).get("nodes") or []:
+        who = node.get("requestedReviewer") or {}
+        # An enterprise team, or a reviewer the token may not see, comes back empty
+        requested.append(name(who["login"]) if who.get("login") else f"team {who['slug']}" if who.get("slug") else "someone")
+    reviews = [
+        f"{name((node.get('author') or {}).get('login'))} {node['state'].lower().replace('_', ' ')}"
+        for node in (item.get("latestReviews") or {}).get("nodes") or []
+        if node["state"] != "PENDING"
+    ]
+    # GitHub shows a pending review to its author only; the check on the author is a guard, not a filter
+    pending = any(
+        viewer and (node.get("author") or {}).get("login") == viewer
+        for node in (item.get("pendingReviews") or {}).get("nodes") or []
+    )
+    return {"requested": requested, "reviews": reviews, "pending": pending}
+
+
+def describe_review(review):
+    parts = []
+    if review["requested"]:
+        parts.append(f"review requested from {', '.join(review['requested'])}")
+    if review["reviews"]:
+        parts.append(f"reviews: {', '.join(review['reviews'])}")
+    if review["pending"]:
+        parts.append("your review is started but not submitted")
+    return "".join(f"; {part}" for part in parts)
 
 
 def deploy_tags(config, states):
@@ -233,7 +275,7 @@ def describe_pr(pair, state, shipped, deploy_repos, via_title):
     elif state["state"] == "CLOSED":
         text = "closed without merging"
     else:
-        text = "open" + (" draft" if state["draft"] else "")
+        text = "open" + (" draft" if state["draft"] else "") + describe_review(state["review"])
     return f"{label} {text}" + (" (matched by title: add it as a ref)" if via_title else "")
 
 
