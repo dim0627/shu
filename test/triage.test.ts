@@ -24,10 +24,10 @@ type PrState = {
   draft?: boolean;
   base?: string;
   commit?: string;
-  // Logins asked to review; "team:<slug>" for a team
-  requested?: string[];
-  // The latest review of each reviewer: [login, state]
-  reviews?: [string, string][];
+  // Logins asked to review; "team:<slug>" for a team, null for a reviewer GitHub returns empty
+  requested?: (string | null)[];
+  // Every submitted review, oldest first: [login, state]. A null login is a deleted account
+  reviews?: [string | null, string][];
   // Authors of pending reviews
   pending?: string[];
 };
@@ -44,6 +44,8 @@ interface World {
   // Merge commits the clone does not have
   missingCommits?: string[];
   failSearch?: boolean;
+  // The review request fails whole, as it does for a token without read:org
+  failReviews?: boolean;
   failFetch?: boolean;
   failTagContains?: boolean;
   // Which programs exist on PATH. Leaving one out is how a machine without it looks
@@ -70,9 +72,9 @@ if args[:2] == ["search", "prs"]:
     if world["failSearch"]:
         sys.stderr.write("search is down\\n"); sys.exit(1)
     print(json.dumps(world["searchOpen"] if "--state" in args else world["searchMerged"]))
-elif args[:2] == ["api", "graphql"]:
+elif args[:2] == ["api", "graphql"] and "issueOrPullRequest" in next(a for a in args if a.startswith("query=")):
     query = next(a for a in args if a.startswith("query="))
-    data, failed = {"viewer": {"login": world["viewer"]}}, False
+    data, failed = {}, False
     for alias, owner, name, number in re.findall(r'(n\\d+): repository\\(owner: "([^"]+)", name: "([^"]+)"\\).*?issueOrPullRequest\\(number: (\\d+)\\)', query):
         key = f"{owner}/{name}#{number}"
         node = {"defaultBranchRef": {"name": "main"}}
@@ -83,12 +85,6 @@ elif args[:2] == ["api", "graphql"]:
                 "mergedAt": "${MERGED_ON}T00:00:00Z" if pr["state"] == "MERGED" else None,
                 "baseRefName": pr.get("base", "main"),
                 "mergeCommit": {"oid": pr["commit"]} if pr.get("commit") else None,
-                "reviewRequests": {"nodes": [
-                    {"requestedReviewer": {"slug": r[5:]} if r.startswith("team:") else {"login": r}}
-                    for r in pr.get("requested", [])
-                ]},
-                "latestReviews": {"nodes": [{"state": st, "author": {"login": who}} for who, st in pr.get("reviews", [])]},
-                "pendingReviews": {"nodes": [{"author": {"login": who}} for who in pr.get("pending", [])]},
             }
         elif key in world["issues"]:
             node["issueOrPullRequest"] = {"__typename": "Issue", "state": world["issues"][key]}
@@ -97,6 +93,44 @@ elif args[:2] == ["api", "graphql"]:
         data[alias] = node
     print(json.dumps({"data": data}))
     sys.exit(1 if failed else 0)
+elif args[:2] == ["api", "graphql"]:
+    # Answers only the fields the query selects, cut to its first:, the way GitHub does
+    query = next(a for a in args if a.startswith("query="))
+    if world["failReviews"]:
+        print(json.dumps({"errors": [{"type": "INSUFFICIENT_SCOPES", "message": "needs read:org"}]})); sys.exit(1)
+    def field(selection, nodes):
+        m = re.search(re.escape(selection) + r"\\(first: (\\d+)\\)", query)
+        return {"totalCount": len(nodes), "nodes": nodes[: int(m[1])]} if m else None
+    def author(login):
+        return {"login": login} if login else None
+    data = {"viewer": {"login": world["viewer"]}} if "viewer { login }" in query else {}
+    for alias, owner, name, number in re.findall(r'(r\\d+): repository\\(owner: "([^"]+)", name: "([^"]+)"\\) \\{ pullRequest\\(number: (\\d+)\\)', query):
+        pr = world["prs"][f"{owner}/{name}#{number}"]
+        last, opinion = {}, {}
+        for who, st in pr.get("reviews", []):
+            last.pop(who, None); last[who] = st
+            if st in ("APPROVED", "CHANGES_REQUESTED"):
+                opinion.pop(who, None); opinion[who] = st
+        item = {}
+        for key, selection, nodes in [
+            ("reviewRequests", "reviewRequests", [
+                {"requestedReviewer": {} if r is None else {"slug": r[5:]} if r.startswith("team:") else {"login": r}}
+                for r in pr.get("requested", [])
+            ]),
+            ("latestReviews", "latestReviews", [{"state": st, "author": author(who)} for who, st in last.items()]),
+            ("latestOpinionatedReviews", "latestOpinionatedReviews", [{"state": st, "author": author(who)} for who, st in opinion.items()]),
+            ("pendingReviews", "pendingReviews: reviews(states: PENDING, ", None),
+        ]:
+            if key == "pendingReviews":
+                m = re.search(re.escape(selection) + r"first: (\\d+)\\)", query)
+                if m:
+                    item[key] = {"nodes": [{"author": author(w)} for w in pr.get("pending", [])][: int(m[1])]}
+            else:
+                value = field(selection, nodes)
+                if value is not None:
+                    item[key] = value
+        data[alias] = {"pullRequest": item}
+    print(json.dumps({"data": data}))
 else:
     sys.exit(2)
 `;
@@ -146,6 +180,7 @@ async function triage(home: string, world: World = {}) {
       tags: world.tags ?? {},
       missingCommits: world.missingCommits ?? [],
       failSearch: world.failSearch ?? false,
+      failReviews: world.failReviews ?? false,
       failFetch: world.failFetch ?? false,
       failTagContains: world.failTagContains ?? false,
       remotes: world.remotes ?? null,
@@ -297,38 +332,86 @@ describe("shu-triage: merged and started", () => {
 describe("shu-triage: reviews", () => {
   test("an open pull request says who is asked to review, the reviews given, and whether the user's review is unsent", async () => {
     const home = tempHome();
-    const id = await create(home, ticket({ refs: [`${REPO}#1`, `${REPO}#2`, `${REPO}#3`, `${REPO}#4`] }));
+    const id = await create(home, ticket({ refs: [`${REPO}#1`, `${REPO}#2`, `${REPO}#3`, `${REPO}#4`, `${REPO}#5`] }));
 
     const { stdout, exitCode } = await triage(home, {
       prs: {
         [`${REPO}#1`]: {
           state: "OPEN",
-          requested: ["example-reviewer", VIEWER, "team:example-team"],
+          requested: ["example-reviewer", VIEWER, "team:example-team", null],
           reviews: [
+            // A reply after an approval is a review too; the approval still stands
             ["other-reviewer", "APPROVED"],
+            ["other-reviewer", "COMMENTED"],
             [VIEWER, "CHANGES_REQUESTED"],
-            ["third-reviewer", "PENDING"],
+            ["third-reviewer", "COMMENTED"],
+            [null, "APPROVED"],
+            ["fourth-reviewer", "DISMISSED"],
           ],
           pending: [VIEWER],
         },
         // Someone else's pending review is not the user's to send
         [`${REPO}#2`]: { state: "OPEN", pending: ["other-reviewer"] },
-        [`${REPO}#3`]: { state: "OPEN" },
+        [`${REPO}#3`]: { state: "OPEN", draft: true, requested: ["example-reviewer"] },
         // Once merged, who reviewed it no longer decides anything
         [`${REPO}#4`]: { state: "MERGED", requested: ["example-reviewer"], reviews: [["other-reviewer", "APPROVED"]] },
+        [`${REPO}#5`]: { state: "OPEN", reviews: [[VIEWER, "DISMISSED"]] },
       },
       deployConfig: false,
     });
 
     expect(exitCode).toBe(0);
+    expect(stdout.startsWith("lookups: all succeeded\n")).toBe(true);
     expect(marks(stdout, id)).toBe("-");
     expect(stdout).toContain(
-      `${REPO}#1 open; review requested from example-reviewer, you, team example-team;` +
-        " reviews: other-reviewer approved, you changes requested; your review is started but not submitted\n",
+      `${REPO}#1 open; review requested from example-reviewer, you, team example-team, someone;` +
+        " reviews: other-reviewer approved, you changes requested, third-reviewer commented, ghost approved," +
+        " fourth-reviewer's review dismissed; your review is started but not submitted\n",
     );
     expect(stdout).toContain(`${REPO}#2 open\n`);
-    expect(stdout).toContain(`${REPO}#3 open\n`);
+    expect(stdout).toContain(`${REPO}#3 open draft; review requested from example-reviewer\n`);
     expect(stdout).toContain(`${REPO}#4 merged ${MERGED_ON}\n`);
+    expect(stdout).toContain(`${REPO}#5 open; reviews: your review dismissed\n`);
+  });
+
+  test("past the limit, the line says how many more there are", async () => {
+    const home = tempHome();
+    await create(home, ticket({ refs: [`${REPO}#1`] }));
+    const many = Array.from({ length: 22 }, (_, i) => `reviewer-${i + 1}`);
+
+    const { stdout } = await triage(home, {
+      prs: { [`${REPO}#1`]: { state: "OPEN", requested: many, reviews: many.map((who): [string, string] => [who, "COMMENTED"]) } },
+    });
+
+    expect(stdout).toContain("reviewer-20, 2 more; reviews: ");
+    expect(stdout).toContain("reviewer-20 commented, 2 more\n");
+    expect(stdout).not.toContain("reviewer-21");
+  });
+
+  test("a failed review lookup is reported and leaves the states and marks alone", async () => {
+    const home = tempHome();
+    const id = await create(home, ticket({ refs: [`${REPO}#1`, `${REPO}#2`] }));
+
+    const { stdout, exitCode } = await triage(home, {
+      prs: { [`${REPO}#1`]: { state: "OPEN", requested: [VIEWER] }, [`${REPO}#2`]: { state: "MERGED" } },
+      failReviews: true,
+      deployConfig: false,
+    });
+
+    expect(exitCode).toBe(0);
+    expect(stdout.split("\n")[1]).toContain("review lookup failed");
+    expect(stdout).toContain(`${REPO}#1 open\n`);
+    expect(marks(stdout, id)).toBe("-");
+  });
+
+  test("with no open pull request, no review lookup is made", async () => {
+    const home = tempHome();
+    const id = await create(home, ticket({ refs: [`${REPO}#1`] }));
+
+    const { stdout } = await triage(home, { prs: { [`${REPO}#1`]: { state: "MERGED" } }, failReviews: true, deployConfig: false });
+
+    expect(stdout.startsWith("lookups: all succeeded\n")).toBe(true);
+    expect(marks(stdout, id)).toBe("merged");
   });
 });
 
@@ -406,6 +489,7 @@ describe("shu-triage: shipped", () => {
     });
 
     expect(marks(stdout, id)).toBe("-");
+    expect(stdout).toContain(`${REPO}#1 merged ${MERGED_ON} into feature, not confirmed shipped\n`);
   });
 });
 

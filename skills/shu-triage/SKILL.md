@@ -27,25 +27,31 @@ marks the tasks whose copy may disagree with its source or with its own log.
    recommend, until you can say for each one, in one line, what work remains
    and whose move it is. For a `log-ahead` task, read its whole log
    (`shu show <id>`) first: the block holds only the last three entries.
-   - An open pull request's line names who is asked to review, the latest
-     review of each reviewer, and whether the user's own review is started but
-     not submitted. `you` is the user. A request to the user, or an unsubmitted
-     review of theirs, makes it the user's move.
-3. For each of those tasks, read every page it links to that the script did not:
-   the refs on its `not looked up:` line, Linear, Slack, Notion, and any other
-   URL alike, and the URLs written in its body or log. Use your own tools (an MCP
-   server, `gh`, a fetch). A ticket, a thread, or a document often holds the
-   newest state: a ticket closed or reassigned, sub-issues or checklist items
-   still unfinished, a reply waiting on the user.
-   - A URL in the body or log that is not a ref: add it as a ref in step 4, so
-     the next run lists it.
+   - An open pull request's line names who is asked to review, each
+     reviewer's latest approval or change request (or comment, if they gave
+     neither), and whether the user's own review is started but not submitted.
+     `you` is the user. A request to the user, or an unsubmitted review of
+     theirs, makes it the user's move. So can a request to a team they are in:
+     check with `gh api orgs/<owner>/teams/<slug>/memberships/<login>`.
+3. For each marked task, each task you might recommend, and each `waiting` task
+   that waits on a reply, read every page it links to: the refs on its
+   `not looked up:` line (Linear, Slack, Notion, and any other URL alike), its
+   GitHub issues (the script reads only whether one is open), and the URLs
+   written in its note, body, or whole log (`shu show <id>`: the block holds
+   only the last three entries). Use your own tools (an MCP server, `gh`,
+   a fetch). A ticket, a thread, or a document often holds the newest state: a
+   ticket closed or reassigned, sub-issues or checklist items still unfinished,
+   a reply waiting on the user.
    - A page you cannot read (no tool for it, no access): name it in your answer
      and judge the task as unchecked against it.
-   - When the body or log says a change is to go into code and no merged pull
-     request on the task shows it, check the default branch of a clone
-     (`git fetch`, then `git log` or `grep` on `origin/<default>`) before you
-     call that work remaining or done. Skip this for other tasks: it is slow.
-4. Bring each of those tasks up to date in SHU (the marks below say how), then
+   - When the note, body, or log says a change is to go into code and no pull
+     request on the task is merged into the default branch (a `merged … into
+     <branch>` line went elsewhere), check the default branch of a clone on
+     the remote of the task's repository (`upstream` in a fork):
+     `git fetch --no-tags <remote> <default>`, then `git log` or `grep` on
+     `<remote>/<default>`, before you call that work remaining or done. Skip
+     this for other tasks: it is slow.
+4. Bring each task you read in step 2 up to date in SHU (the marks below say how), then
    recommend only tasks the user can start now, each with its remaining work.
    A task that waits on the user's own decision goes in your answer as theirs to decide.
    Your answer also lists every marked task: its ID, its title, its mark, and the
