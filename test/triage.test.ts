@@ -30,6 +30,10 @@ type PrState = {
   reviews?: [string | null, string][];
   // Authors of pending reviews
   pending?: string[];
+  // What GitHub answers as latestReviews / latestOpinionatedReviews, when it differs from what reviews implies:
+  // it can leave out an approver that latestOpinionatedReviews keeps
+  latest?: [string, string][];
+  opinionated?: [string, string][];
 };
 type OwnPr = { number: number; title: string; created?: string; repo?: string };
 
@@ -44,8 +48,8 @@ interface World {
   // Merge commits the clone does not have
   missingCommits?: string[];
   failSearch?: boolean;
-  // The review request fails whole, as it does for a token without read:org
-  failReviews?: boolean;
+  // How the review request fails: whole (errors alone, as without read:org), a field null beside an error, or no output
+  failReviews?: "whole" | "field" | "silent";
   failFetch?: boolean;
   failTagContains?: boolean;
   // Which programs exist on PATH. Leaving one out is how a machine without it looks
@@ -96,8 +100,10 @@ elif args[:2] == ["api", "graphql"] and "issueOrPullRequest" in next(a for a in 
 elif args[:2] == ["api", "graphql"]:
     # Answers only the fields the query selects, cut to its first:, the way GitHub does
     query = next(a for a in args if a.startswith("query="))
-    if world["failReviews"]:
+    if world["failReviews"] == "whole":
         print(json.dumps({"errors": [{"type": "INSUFFICIENT_SCOPES", "message": "needs read:org"}]})); sys.exit(1)
+    if world["failReviews"] == "silent":
+        sys.stderr.write("authentication expired\\n"); sys.exit(1)
     def field(selection, nodes):
         m = re.search(re.escape(selection) + r"\\(first: (\\d+)\\)", query)
         return {"totalCount": len(nodes), "nodes": nodes[: int(m[1])]} if m else None
@@ -111,6 +117,10 @@ elif args[:2] == ["api", "graphql"]:
             last.pop(who, None); last[who] = st
             if st in ("APPROVED", "CHANGES_REQUESTED"):
                 opinion.pop(who, None); opinion[who] = st
+        if "latest" in pr:
+            last = dict(pr["latest"])
+        if "opinionated" in pr:
+            opinion = dict(pr["opinionated"])
         item = {}
         for key, selection, nodes in [
             ("reviewRequests", "reviewRequests", [
@@ -130,6 +140,11 @@ elif args[:2] == ["api", "graphql"]:
                 if value is not None:
                     item[key] = value
         data[alias] = {"pullRequest": item}
+    if world["failReviews"] == "field":
+        for node in data.values():
+            if "pullRequest" in node:
+                node["pullRequest"]["reviewRequests"] = None
+        print(json.dumps({"data": data, "errors": [{"type": "FORBIDDEN", "message": "cannot read reviewRequests"}]})); sys.exit(1)
     print(json.dumps({"data": data}))
 else:
     sys.exit(2)
@@ -180,7 +195,7 @@ async function triage(home: string, world: World = {}) {
       tags: world.tags ?? {},
       missingCommits: world.missingCommits ?? [],
       failSearch: world.failSearch ?? false,
-      failReviews: world.failReviews ?? false,
+      failReviews: world.failReviews ?? null,
       failFetch: world.failFetch ?? false,
       failTagContains: world.failTagContains ?? false,
       remotes: world.remotes ?? null,
@@ -293,6 +308,8 @@ describe("shu-triage: merged and started", () => {
     expect(marks(stdout, todo)).toBe("merged");
     expect(stdout).toContain(`${REPO}#2 issue open`);
     expect(stdout).toContain(`${REPO}#4 issue closed`);
+    // An open issue is not asked for its reviews: GitHub would answer that with an error
+    expect(stdout.startsWith("lookups: all succeeded\n")).toBe(true);
   });
 
   test("a pull request closed without merging neither blocks merged nor makes a todo started", async () => {
@@ -374,41 +391,69 @@ describe("shu-triage: reviews", () => {
     expect(stdout).toContain(`${REPO}#5 open; reviews: your review dismissed\n`);
   });
 
-  test("past the limit, the line says how many more there are", async () => {
+  test("an approver that latestReviews leaves out still shows, from the opinionated list", async () => {
     const home = tempHome();
     await create(home, ticket({ refs: [`${REPO}#1`] }));
-    const many = Array.from({ length: 22 }, (_, i) => `reviewer-${i + 1}`);
 
     const { stdout } = await triage(home, {
-      prs: { [`${REPO}#1`]: { state: "OPEN", requested: many, reviews: many.map((who): [string, string] => [who, "COMMENTED"]) } },
+      prs: { [`${REPO}#1`]: { state: "OPEN", latest: [["bot-reviewer", "COMMENTED"]], opinionated: [["other-reviewer", "APPROVED"]] } },
     });
 
-    expect(stdout).toContain("reviewer-20, 2 more; reviews: ");
-    expect(stdout).toContain("reviewer-20 commented, 2 more\n");
-    expect(stdout).not.toContain("reviewer-21");
+    expect(stdout).toContain(`${REPO}#1 open; reviews: bot-reviewer commented, other-reviewer approved\n`);
   });
 
-  test("a failed review lookup is reported and leaves the states and marks alone", async () => {
+  test("past the limit, the line says how many more there are, not counting a name it shows", async () => {
     const home = tempHome();
-    const id = await create(home, ticket({ refs: [`${REPO}#1`, `${REPO}#2`] }));
+    await create(home, ticket({ refs: [`${REPO}#1`, `${REPO}#2`] }));
+    const many = Array.from({ length: 22 }, (_, i) => `reviewer-${i + 1}`);
+    const commented = many.map((who): [string, string] => [who, "COMMENTED"]);
 
-    const { stdout, exitCode } = await triage(home, {
-      prs: { [`${REPO}#1`]: { state: "OPEN", requested: [VIEWER] }, [`${REPO}#2`]: { state: "MERGED" } },
-      failReviews: true,
-      deployConfig: false,
+    const { stdout } = await triage(home, {
+      prs: {
+        [`${REPO}#1`]: { state: "OPEN", requested: many, reviews: commented },
+        // reviewer-21 is past latestReviews' first 20, and comes back by the opinionated list
+        [`${REPO}#2`]: { state: "OPEN", latest: commented, opinionated: [["reviewer-21", "APPROVED"]] },
+      },
     });
 
-    expect(exitCode).toBe(0);
-    expect(stdout.split("\n")[1]).toContain("review lookup failed");
-    expect(stdout).toContain(`${REPO}#1 open\n`);
-    expect(marks(stdout, id)).toBe("-");
+    expect(stdout).toContain(`${REPO}#1 open; review requested from reviewer-1,`);
+    expect(stdout).toContain("reviewer-20, 2 more; reviews: ");
+    expect(stdout).toContain("reviewer-20 commented, 2 more\n");
+    expect(stdout).toContain(`${REPO}#2 open; reviews: reviewer-1 commented,`);
+    expect(stdout).toContain("reviewer-20 commented, reviewer-21 approved, 1 more\n");
+    expect(stdout).not.toContain("reviewer-22");
+  });
+
+  test("a failed review lookup has a heading of its own, and leaves the states and marks alone", async () => {
+    for (const [failure, scope] of [
+      ["whole", "for every open pull request: needs read:org"],
+      ["silent", "for every open pull request: authentication expired"],
+      ["field", "for some open pull requests: cannot read reviewRequests"],
+    ] as const) {
+      const home = tempHome();
+      const id = await create(home, ticket({ refs: [`${REPO}#1`, `${REPO}#2`] }));
+
+      const { stdout, exitCode } = await triage(home, {
+        prs: { [`${REPO}#1`]: { state: "OPEN", requested: [VIEWER] }, [`${REPO}#2`]: { state: "MERGED" } },
+        failReviews: failure,
+        deployConfig: false,
+      });
+
+      expect(exitCode).toBe(0);
+      const [heading, reason] = stdout.split("\n");
+      expect(heading).toBe("REVIEW LOOKUP FAILED, so a pull request line may lack who reviews it (marks are unaffected):");
+      expect(reason).toBe(`  - ${scope}`);
+      expect(stdout).not.toContain("LOOKUPS FAILED,");
+      expect(stdout).toContain(`${REPO}#1 open`);
+      expect(marks(stdout, id)).toBe("-");
+    }
   });
 
   test("with no open pull request, no review lookup is made", async () => {
     const home = tempHome();
     const id = await create(home, ticket({ refs: [`${REPO}#1`] }));
 
-    const { stdout } = await triage(home, { prs: { [`${REPO}#1`]: { state: "MERGED" } }, failReviews: true, deployConfig: false });
+    const { stdout } = await triage(home, { prs: { [`${REPO}#1`]: { state: "MERGED" } }, failReviews: "whole", deployConfig: false });
 
     expect(stdout.startsWith("lookups: all succeeded\n")).toBe(true);
     expect(marks(stdout, id)).toBe("merged");

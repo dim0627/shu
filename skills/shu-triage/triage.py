@@ -188,11 +188,11 @@ def fetch_reviews(pairs):
             f" latestOpinionatedReviews(first: {REVIEW_LIMIT}) {{ {reviews} }}"
             f" pendingReviews: reviews(states: PENDING, first: {REVIEW_LIMIT}) {{ nodes {{ author {{ login }} }} }} }} }}"
         )
-    code, out, err = run(["gh", "api", "graphql", "-f", "query=query { viewer { login } " + " ".join(parts) + "}"])
+    _, out, err = run(["gh", "api", "graphql", "-f", "query=query { viewer { login } " + " ".join(parts) + "}"])
     try:
         body = json.loads(out)
     except json.JSONDecodeError:
-        return {}, [f"review lookup failed, so no pull request line says who reviews it: {err.strip() or 'no output'}"]
+        return {}, [f"for every open pull request: {err.strip() or 'no output'}"]
     data = body.get("data") or {}
     viewer = (data.get("viewer") or {}).get("login")
     found = {}
@@ -200,16 +200,24 @@ def fetch_reviews(pairs):
         item = (data.get(f"r{i}") or {}).get("pullRequest")
         if item:
             found[pair] = review_state(item, viewer)
-    # A field the token may not read comes back null with an error, and would read as "no reviews"
+    # Without read:org the answer is errors alone; a field the token may not read is null beside an error.
+    # Either would otherwise read as "no reviews"
     errors = body.get("errors") or []
     if errors or len(found) < len(pairs) or not viewer:
         reason = errors[0].get("message", "unknown error") if errors else err.strip() or "incomplete answer"
-        return found, [f"review lookup failed for some open pull requests, so their review part may be missing: {reason}"]
+        missing = len(pairs) - len(found)
+        if not found:
+            scope = "every open pull request"
+        elif missing:
+            scope = f"{missing} of {len(pairs)} open pull requests"
+        else:
+            scope = "some open pull requests"
+        return found, [f"for {scope}: {reason}"]
     return found, []
 
 
 def review_state(item, viewer):
-    """Who is asked to review, each reviewer's latest review, and whether the user's own review is started but not submitted."""
+    """Who is asked to review, each reviewer's latest approval or change request (else their latest review), and whether the user's own review is started but not submitted."""
 
     def name(login):
         return "you" if login and login == viewer else (login or "ghost")
@@ -222,11 +230,12 @@ def review_state(item, viewer):
     requested = []
     for node in request_nodes:
         who = node.get("requestedReviewer") or {}
-        # An enterprise team comes back empty
+        # An enterprise team, or a reviewer the token may not see, comes back empty
         requested.append(name(who["login"]) if who.get("login") else f"team {who['slug']}" if who.get("slug") else "someone")
     requested += more("reviewRequests", len(request_nodes))
 
-    # latestReviews holds a reply made after an approval as "commented"; the opinionated list keeps the approval
+    # latestReviews holds a reply made after an approval as "commented", and can leave an approver out;
+    # the opinionated list keeps the approval
     latest = (item.get("latestReviews") or {}).get("nodes") or []
     opinion = {
         (node.get("author") or {}).get("login"): node["state"]
@@ -242,7 +251,8 @@ def review_state(item, viewer):
             reviews.append("your review dismissed" if name(login) == "you" else f"{name(login)}'s review dismissed")
         else:
             reviews.append(f"{name(login)} {state.lower().replace('_', ' ')}")
-    reviews += more("latestReviews", len(latest))
+    # A name taken from the opinionated list may be one latestReviews cut off, so count what is shown
+    reviews += more("latestReviews", len(order))
 
     # GitHub shows a pending review to its author only
     pending = any(
@@ -319,8 +329,8 @@ def describe_pr(pair, state, review, shipped, deploy_repos, via_title):
         text = f"issue {state['state'].lower()}"
     elif state["state"] == "MERGED":
         text = "merged" + (f" {state['merged_at'][:10]}" if state["merged_at"] else "")
-        # A stacked pull request merged into its parent is not on the default branch yet
-        if state["base"] and state["default_branch"] and state["base"] != state["default_branch"]:
+        # A stacked pull request merged into its parent; also one merged before the default branch was renamed
+        if state["default_branch"] and state["base"] != state["default_branch"]:
             text += f" into {state['base']}"
         if pair in shipped:
             text += f", shipped in {shipped[pair]}"
@@ -434,8 +444,9 @@ def main():
 
     states, more = fetch_states(wanted)
     problems += more
-    reviews, more = fetch_reviews({pair for pair, s in states.items() if s["type"] == "PullRequest" and s["state"] == "OPEN"})
-    problems += more
+    reviews, review_problems = fetch_reviews(
+        {pair for pair, s in states.items() if s["type"] == "PullRequest" and s["state"] == "OPEN"}
+    )
     shipped, more = deploy_tags(config, states)
     problems += more
 
@@ -508,6 +519,7 @@ def main():
             "marks": marked,
             "unmatchedOpenPullRequests": len(unmatched_open),
             "problems": len(problems),
+            "reviewProblems": len(review_problems),
         }
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
@@ -516,7 +528,12 @@ def main():
         print("LOOKUPS FAILED, so a mark below, or the lack of one, may be wrong:")
         for problem in problems:
             print(f"  - {problem}")
-    else:
+    # Review state feeds no mark, so its failure gets a heading that does not cast doubt on them
+    if review_problems:
+        print("REVIEW LOOKUP FAILED, so a pull request line may lack who reviews it (marks are unaffected):")
+        for problem in review_problems:
+            print(f"  - {problem}")
+    if not problems and not review_problems:
         print("lookups: all succeeded")
     for task_id in no_backup:
         print(f"WARNING: no backup of {task_id}: its task.md could not be copied")

@@ -22,17 +22,25 @@ marks the tasks whose copy may disagree with its source or with its own log.
      `curl -fsSL https://raw.githubusercontent.com/dim0627/shu/main/scripts/install.sh | sh`.
    - The first line is `LOOKUPS FAILED`: tell the user which lookup failed. On
      that run a mark can be wrong and a task without one is unchecked.
+   - `REVIEW LOOKUP FAILED`: the marks hold, but an open pull request's line may
+     lack its review part. Tell the user, and read the review state of the ones
+     you need with `gh pr view <n> -R <owner>/<repo>`.
 2. Open the full-text file the last line names. Read the block of every marked
    task, every `waiting` task, every task without refs, and every task you might
    recommend, until you can say for each one, in one line, what work remains
    and whose move it is. For a `log-ahead` task, read its whole log
    (`shu show <id>`) first: the block holds only the last three entries.
    - An open pull request's line names who is asked to review, each
-     reviewer's latest approval or change request (or comment, if they gave
-     neither), and whether the user's own review is started but not submitted.
+     reviewer's latest approval or change request (or else their latest
+     review, so a comment after a dismissed approval shows as the comment),
+     and whether the user's own review is started but not submitted.
      `you` is the user. A request to the user, or an unsubmitted review of
      theirs, makes it the user's move. So can a request to a team they are in:
      check with `gh api orgs/<owner>/teams/<slug>/memberships/<login>`.
+     `<who>'s review dismissed` no longer counts: if it was the user's, a new
+     review may be theirs to give. A list that ends `N more` is cut short, and
+     the user may be in the rest: read it whole with `gh pr view` before you
+     decide.
 3. For each marked task, each task you might recommend, and each `waiting` task
    that waits on a reply, read every page it links to: the refs on its
    `not looked up:` line (Linear, Slack, Notion, and any other URL alike), its
@@ -46,7 +54,8 @@ marks the tasks whose copy may disagree with its source or with its own log.
      and judge the task as unchecked against it.
    - When the note, body, or log says a change is to go into code and no pull
      request on the task is merged into the default branch (a `merged … into
-     <branch>` line went elsewhere), check the default branch of a clone on
+     <branch>` line has a base other than today's default branch: a stacked
+     pull request, or one merged before the branch was renamed), check the default branch of a clone on
      the remote of the task's repository (`upstream` in a fork):
      `git fetch --no-tags <remote> <default>`, then `git log` or `grep` on
      `<remote>/<default>`, before you call that work remaining or done. Skip
@@ -54,6 +63,8 @@ marks the tasks whose copy may disagree with its source or with its own log.
 4. Bring each task you read in step 2 up to date in SHU (the marks below say how), then
    recommend only tasks the user can start now, each with its remaining work.
    A task that waits on the user's own decision goes in your answer as theirs to decide.
+   A task step 3 did not cover was not checked against its pages: keep it as it
+   is unless its block alone shows a change, and say so if you change it.
    Your answer also lists every marked task: its ID, its title, its mark, and the
    change you made (`open → done`) or why you left it.
 
