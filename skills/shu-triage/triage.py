@@ -142,20 +142,15 @@ def fetch_states(pairs):
             f'n{i}: repository(owner: "{owner}", name: "{name}") {{'
             f" defaultBranchRef {{ name }}"
             f" issueOrPullRequest(number: {number}) {{ __typename"
-            f" ... on PullRequest {{ state isDraft mergedAt baseRefName mergeCommit {{ oid }}"
-            f" reviewRequests(first: {REVIEW_LIMIT}) {{ nodes {{ requestedReviewer {{"
-            f" ... on User {{ login }} ... on Bot {{ login }} ... on Mannequin {{ login }} ... on Team {{ slug }} }} }} }}"
-            f" latestReviews(first: {REVIEW_LIMIT}) {{ nodes {{ state author {{ login }} }} }}"
-            f" pendingReviews: reviews(states: PENDING, first: {REVIEW_LIMIT}) {{ nodes {{ author {{ login }} }} }} }}"
+            f" ... on PullRequest {{ state isDraft mergedAt baseRefName mergeCommit {{ oid }} }}"
             f" ... on Issue {{ state }} }} }}"
         )
-    code, out, err = run(["gh", "api", "graphql", "-f", "query=query { viewer { login } " + " ".join(parts) + "}"])
+    code, out, err = run(["gh", "api", "graphql", "-f", "query=query {" + " ".join(parts) + "}"])
     # gh exits non-zero when any alias fails, yet still prints the ones that resolved
     try:
         data = json.loads(out).get("data") or {}
     except json.JSONDecodeError:
         return {}, [f"GitHub lookup failed: {err.strip() or 'no output'}"]
-    viewer = (data.get("viewer") or {}).get("login")
     states, missing = {}, 0
     for i, pair in enumerate(pairs):
         node = data.get(f"n{i}")
@@ -171,31 +166,87 @@ def fetch_states(pairs):
             "base": item.get("baseRefName"),
             "default_branch": (node.get("defaultBranchRef") or {}).get("name"),
             "merge_commit": (item.get("mergeCommit") or {}).get("oid"),
-            "review": review_state(item, viewer),
         }
     problems = [f"GitHub lookup could not read {missing} of {len(pairs)} refs"] if missing else []
     return states, problems
 
 
+def fetch_reviews(pairs):
+    """Review state of the open pull requests, in a request of its own: a token without read:org fails it whole, and the states must survive that."""
+    if not pairs:
+        return {}, []
+    pairs = sorted(pairs)
+    reviews = f"nodes {{ state author {{ login }} }} totalCount"
+    parts = []
+    for i, (repo, number) in enumerate(pairs):
+        owner, name = repo.split("/", 1)
+        parts.append(
+            f'r{i}: repository(owner: "{owner}", name: "{name}") {{ pullRequest(number: {number}) {{'
+            f" reviewRequests(first: {REVIEW_LIMIT}) {{ totalCount nodes {{ requestedReviewer {{"
+            f" ... on User {{ login }} ... on Bot {{ login }} ... on Mannequin {{ login }} ... on Team {{ slug }} }} }} }}"
+            f" latestReviews(first: {REVIEW_LIMIT}) {{ {reviews} }}"
+            f" latestOpinionatedReviews(first: {REVIEW_LIMIT}) {{ {reviews} }}"
+            f" pendingReviews: reviews(states: PENDING, first: {REVIEW_LIMIT}) {{ nodes {{ author {{ login }} }} }} }} }}"
+        )
+    code, out, err = run(["gh", "api", "graphql", "-f", "query=query { viewer { login } " + " ".join(parts) + "}"])
+    try:
+        body = json.loads(out)
+    except json.JSONDecodeError:
+        return {}, [f"review lookup failed, so no pull request line says who reviews it: {err.strip() or 'no output'}"]
+    data = body.get("data") or {}
+    viewer = (data.get("viewer") or {}).get("login")
+    found = {}
+    for i, pair in enumerate(pairs):
+        item = (data.get(f"r{i}") or {}).get("pullRequest")
+        if item:
+            found[pair] = review_state(item, viewer)
+    # A field the token may not read comes back null with an error, and would read as "no reviews"
+    errors = body.get("errors") or []
+    if errors or len(found) < len(pairs) or not viewer:
+        reason = errors[0].get("message", "unknown error") if errors else err.strip() or "incomplete answer"
+        return found, [f"review lookup failed for some open pull requests, so their review part may be missing: {reason}"]
+    return found, []
+
+
 def review_state(item, viewer):
-    """Who is asked to review, the latest review of each reviewer, and whether the user's own review is started but not submitted."""
+    """Who is asked to review, each reviewer's latest review, and whether the user's own review is started but not submitted."""
 
     def name(login):
         return "you" if login and login == viewer else (login or "ghost")
 
+    def more(field, shown):
+        extra = (item.get(field) or {}).get("totalCount", 0) - shown
+        return [f"{extra} more"] if extra > 0 else []
+
+    request_nodes = (item.get("reviewRequests") or {}).get("nodes") or []
     requested = []
-    for node in (item.get("reviewRequests") or {}).get("nodes") or []:
+    for node in request_nodes:
         who = node.get("requestedReviewer") or {}
-        # An enterprise team, or a reviewer the token may not see, comes back empty
+        # An enterprise team comes back empty
         requested.append(name(who["login"]) if who.get("login") else f"team {who['slug']}" if who.get("slug") else "someone")
-    reviews = [
-        f"{name((node.get('author') or {}).get('login'))} {node['state'].lower().replace('_', ' ')}"
-        for node in (item.get("latestReviews") or {}).get("nodes") or []
-        if node["state"] != "PENDING"
-    ]
-    # GitHub shows a pending review to its author only; the check on the author is a guard, not a filter
+    requested += more("reviewRequests", len(request_nodes))
+
+    # latestReviews holds a reply made after an approval as "commented"; the opinionated list keeps the approval
+    latest = (item.get("latestReviews") or {}).get("nodes") or []
+    opinion = {
+        (node.get("author") or {}).get("login"): node["state"]
+        for node in (item.get("latestOpinionatedReviews") or {}).get("nodes") or []
+    }
+    order = [(node.get("author") or {}).get("login") for node in latest]
+    order += [login for login in opinion if login not in order]
+    states = {(node.get("author") or {}).get("login"): node["state"] for node in latest}
+    reviews = []
+    for login in order:
+        state = opinion.get(login) or states[login]
+        if state == "DISMISSED":
+            reviews.append("your review dismissed" if name(login) == "you" else f"{name(login)}'s review dismissed")
+        else:
+            reviews.append(f"{name(login)} {state.lower().replace('_', ' ')}")
+    reviews += more("latestReviews", len(latest))
+
+    # GitHub shows a pending review to its author only
     pending = any(
-        viewer and (node.get("author") or {}).get("login") == viewer
+        (node.get("author") or {}).get("login") == viewer
         for node in (item.get("pendingReviews") or {}).get("nodes") or []
     )
     return {"requested": requested, "reviews": reviews, "pending": pending}
@@ -259,7 +310,7 @@ def deploy_tags(config, states):
     return shipped, problems
 
 
-def describe_pr(pair, state, shipped, deploy_repos, via_title):
+def describe_pr(pair, state, review, shipped, deploy_repos, via_title):
     repo, number = pair
     label = f"{repo}#{number}"
     if state is None:
@@ -268,6 +319,9 @@ def describe_pr(pair, state, shipped, deploy_repos, via_title):
         text = f"issue {state['state'].lower()}"
     elif state["state"] == "MERGED":
         text = "merged" + (f" {state['merged_at'][:10]}" if state["merged_at"] else "")
+        # A stacked pull request merged into its parent is not on the default branch yet
+        if state["base"] and state["default_branch"] and state["base"] != state["default_branch"]:
+            text += f" into {state['base']}"
         if pair in shipped:
             text += f", shipped in {shipped[pair]}"
         elif repo in deploy_repos:
@@ -275,7 +329,7 @@ def describe_pr(pair, state, shipped, deploy_repos, via_title):
     elif state["state"] == "CLOSED":
         text = "closed without merging"
     else:
-        text = "open" + (" draft" if state["draft"] else "") + describe_review(state["review"])
+        text = "open" + (" draft" if state["draft"] else "") + (describe_review(review) if review else "")
     return f"{label} {text}" + (" (matched by title: add it as a ref)" if via_title else "")
 
 
@@ -380,6 +434,8 @@ def main():
 
     states, more = fetch_states(wanted)
     problems += more
+    reviews, more = fetch_reviews({pair for pair, s in states.items() if s["type"] == "PullRequest" and s["state"] == "OPEN"})
+    problems += more
     shipped, more = deploy_tags(config, states)
     problems += more
 
@@ -397,7 +453,7 @@ def main():
         marks = marks_for(task, prs, states, shipped, deploy_repos, bool(others), bool(ahead))
         for mark in marks:
             marked.setdefault(mark, []).append(task["id"])
-        pr_texts = [describe_pr(pair, states.get(pair), shipped, deploy_repos, pair in matched) for pair in prs]
+        pr_texts = [describe_pr(pair, states.get(pair), reviews.get(pair), shipped, deploy_repos, pair in matched) for pair in prs]
         other_refs = [ref for ref in task["refs"] if not ref.startswith("github:")]
 
         try:
