@@ -129,7 +129,7 @@ Updates by `id` are partial: only the fields you pass are changed, except that a
 |---|---|
 | `id` | Assigned by SHU. Cannot be changed. |
 | `title` | One line, not empty. |
-| `kind` | Free-form, one line. Pick one of the defined kinds: `review-request`, `feature`, `bug`, `alert`, `research`, `chore`, `other`. `shu kinds` prints what each means. |
+| `kind` | Free-form, one line. Pick one of the defined kinds: `review-request`, `feature`, `bug`, `alert`, `research`, `chore`, `other`. `shu kinds` prints what each means, and `save` warns about any other kind. To rename the kinds suggested before (`review`, `bug-investigation`, and so on), see §6.8 of the spec. |
 | `status` | `todo` (not started), `open` (in progress), `waiting` (blocked on someone else), `done`, or `dropped`. |
 | `note` | One line, with no control characters, that says where the task stands: why it is in its status, such as who a `waiting` task is waiting on, or the next step of an `open` one. `shu list` shows it after the title, and `shu log` prints it after every entry. Cleared when the status changes without a new note. |
 | `refs` | Normalized references, each with an optional one-line label. Each reference belongs to at most one task. With `--json`, `refs` lists the references and `ref_labels` maps each labeled one to its label. |
@@ -194,7 +194,7 @@ With `--json`, a command prints JSON to standard output and nothing else. Field 
 | `log` | `{"id", "entry": {"at", "author", "message"}, "task": <task>}` (without `body`) |
 | `artifact` | `{"id", "name", "path"}` |
 | `path` | `{"id", "path"}` |
-| `kinds` | `{"kinds": [{"kind", "count", "description"}]}` |
+| `kinds` | `{"kinds": [{"kind", "count", "description"}]}` (every defined kind is listed, with a count of 0 when unused; `description` is `""` for a kind that is not defined) |
 | `--help` | `{"help": "<usage text>"}` |
 | `--version` | `{"version": "<version>"}` |
 

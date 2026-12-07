@@ -81,7 +81,7 @@ Common options:
 
 <id>     The full ID (20261001-aoi-kitsune) or just its words (aoi-kitsune)
 kind     Free-form, but pick one of the defined kinds that "shu kinds" describes:
-         review-request / feature / bug / alert / research / chore / other
+         ${commands.KINDS.map(({ kind }) => kind).join(" / ")}
 status   todo (not started) / open (in progress) / waiting (blocked on someone else) /
          done / dropped
 note     One line, no control characters, that says where the task stands: why it is in
@@ -227,6 +227,10 @@ async function dispatch(argv: string[]): Promise<Output> {
     case "save": {
       expectPositionals(positionals, 0, 0, "save [--remove-ref <ref>]...  (JSON on standard input)");
       const data = commands.save(ctx, await Bun.stdin.text(), (values["remove-ref"] as string[]) ?? []);
+      // A matched save does not apply kind, so the kind it shows is not the writer's choice
+      if (data.result !== "matched" && !commands.isDefinedKind(data.task.kind)) {
+        console.error(`shu: kind "${data.task.kind}" is not a defined kind (see "shu kinds")`);
+      }
       const skipped =
         data.skipped.length > 0 ? ` (not applied: ${data.skipped.join(", ")}; save with the id to apply)` : "";
       return { data, text: `${data.result} ${data.task.id}${skipped}` };

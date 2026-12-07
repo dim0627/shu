@@ -97,13 +97,13 @@ export function list(
   return { tasks: tasks.map(summary) };
 }
 
-// Each description names the neighbor a writer is most likely to confuse it with: programs filter on
-// kind, so a task saved under the wrong one is read as something it is not
+// Each description names, in parentheses, the kind a writer is most likely to confuse it with:
+// programs filter on kind, so a task saved under the wrong one is read as something it is not
 export const KINDS: readonly { kind: string; description: string }[] = [
   {
     kind: "review-request",
     description:
-      "Reviewing someone else's pull request that you were asked to review. Not the reviews of your own pull request: those belong to its task",
+      "Reviewing someone else's pull request that you were asked to review. Not the reviews of your own pull request: those belong to its task (feature or bug)",
   },
   {
     kind: "feature",
@@ -123,26 +123,28 @@ export const KINDS: readonly { kind: string; description: string }[] = [
   {
     kind: "research",
     description:
-      "Answering a question that is not a defect: looking something up, comparing options, a consultation. The work that follows the answer is a task of its own",
+      "Answering a question that is not a defect (bug): looking something up, comparing options, a consultation. The work that follows the answer is a task of its own",
   },
   {
     kind: "chore",
     description:
-      "Routine upkeep that changes no behavior: dependency updates and their alerts, data migrations, recurring routines. A change of behavior is a feature",
+      "Routine upkeep: dependency updates and their alerts, data migrations, recurring routines. Not a refactor, CI, or tooling (feature)",
   },
   {
     kind: "other",
     description:
-      "Work that is not software development: writing, a talk, notes from a conversation. Not a place for development work that is hard to place",
+      "Work that is not software development: writing, a talk, notes from a conversation. Development work that is hard to place takes the closest kind (feature, bug, alert, research, chore)",
   },
 ];
 
+export const isDefinedKind = (kind: string) => KINDS.some((known) => known.kind === kind);
+
 export function kinds(ctx: Ctx): { kinds: KindCount[] } {
-  const counts = new Map<string, number>(KINDS.map(({ kind }) => [kind, 0]));
+  const counts = new Map<string, number>();
   for (const { kind } of loadTasks(ctx.home)) counts.set(kind, (counts.get(kind) ?? 0) + 1);
   const defined = KINDS.map(({ kind, description }) => ({ kind, count: counts.get(kind) ?? 0, description }));
   const others = [...counts]
-    .filter(([kind]) => !KINDS.some((known) => known.kind === kind))
+    .filter(([kind]) => !isDefinedKind(kind))
     .map(([kind, count]) => ({ kind, count, description: "" }))
     .sort((a, b) => b.count - a.count || (a.kind < b.kind ? -1 : 1));
   return { kinds: [...defined, ...others] };

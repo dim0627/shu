@@ -3,7 +3,8 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import * as commands from "../src/commands";
-import { KINDS } from "../src/commands";
+import { isDefinedKind, KINDS } from "../src/commands";
+import { formatKinds } from "../src/format";
 import { idWords } from "../src/id";
 import { STATUSES } from "../src/task";
 import { cleanupHomes, create, shu, shuJson, tempHome, testCtx } from "./helpers";
@@ -24,7 +25,7 @@ describe("--json output shape (the contract)", () => {
     const { exitCode, stderr, json } = await shuJson(
       home,
       ["save"],
-      JSON.stringify({ title: "Investigate", kind: "bug-investigation", refs: ["abc-123"], body: "Summary" }),
+      JSON.stringify({ title: "Investigate", kind: "bug", refs: ["abc-123"], body: "Summary" }),
     );
     expect(exitCode).toBe(0);
     expect(stderr).toBe("");
@@ -34,7 +35,7 @@ describe("--json output shape (the contract)", () => {
     expect(Object.keys(json.task)).toEqual(DETAIL_KEYS);
     expect(json.task).toMatchObject({
       title: "Investigate",
-      kind: "bug-investigation",
+      kind: "bug",
       status: "open",
       refs: ["linear:ABC-123"],
       body: "Summary",
@@ -398,17 +399,59 @@ describe("kinds", () => {
     ]);
   });
 
-  test("every defined kind says what it is for and names the kind it is confused with", () => {
+  test("every defined kind says what it is for and names, in parentheses, a kind it is confused with", () => {
     expect(KINDS.map(({ kind }) => kind)).toEqual(["review-request", "feature", "bug", "alert", "research", "chore", "other"]);
-    for (const { description } of KINDS) {
-      expect(description).not.toBe("");
+    for (const { kind, description } of KINDS) {
       expect(description).not.toContain("\n");
+      const named = [...description.matchAll(/\(([^)]*)\)/g)].flatMap(([, inside]) => inside.split(/,? (?:or )?/));
+      expect(named.filter((name) => name !== kind && isDefinedKind(name)).length).toBeGreaterThan(0);
     }
-    const neighbor = Object.fromEntries(KINDS.map(({ kind, description }) => [kind, description]));
-    expect(neighbor.feature).toContain("(bug)");
-    expect(neighbor.feature).toContain("(chore)");
-    expect(neighbor.bug).toContain("(alert)");
-    expect(neighbor.alert).toContain("(bug)");
+  });
+
+  test("a kind that differs from a defined one only in case is another kind", async () => {
+    const home = tempHome();
+    await create(home, { title: "a", kind: "bug" });
+    await create(home, { title: "b", kind: "Bug" });
+    const kinds = counts((await shuJson(home, ["kinds"])).json.kinds);
+    expect(kinds).toContainEqual(["bug", 1]);
+    expect(kinds.at(-1)).toEqual(["Bug", 1]);
+  });
+
+  test("the columns are as wide as the widest kind and count, defined or not", () => {
+    const text = formatKinds([
+      { kind: "bug", count: 100, description: "d" },
+      { kind: "alert-investigation", count: 1, description: "e" },
+    ]);
+    expect(text).toBe(`bug${" ".repeat(18)}100  d\nalert-investigation  1    e`);
+  });
+
+  test("save warns on standard error about a kind that is not defined", async () => {
+    const home = tempHome();
+    const undefinedKind = await shu(home, ["save"], JSON.stringify({ title: "a", kind: "ticket", refs: ["abc-1"] }));
+    expect(undefinedKind.exitCode).toBe(0);
+    expect(undefinedKind.stderr).toBe('shu: kind "ticket" is not a defined kind (see "shu kinds")\n');
+    const json = await shu(home, ["save", "--json"], JSON.stringify({ title: "b", kind: "chore" }));
+    expect(json.stderr).toBe("");
+    expect(JSON.parse(json.stdout).result).toBe("created");
+    // A matched save does not apply kind, so it has nothing to warn about
+    const matched = await shu(home, ["save"], JSON.stringify({ title: "c", kind: "ticket", refs: ["abc-1"] }));
+    expect(matched.stderr).toBe("");
+  });
+
+  test("the README and the spec list the defined kinds in their order", () => {
+    const names = KINDS.map(({ kind }) => `\`${kind}\``);
+    const readme = readFileSync(join(import.meta.dir, "..", "README.md"), "utf-8");
+    const spec = readFileSync(join(import.meta.dir, "..", "docs", "SPEC.md"), "utf-8");
+    expect(readme).toContain(`Pick one of the defined kinds: ${names.join(", ")}.`);
+    expect(spec).toContain(`a writer picks one of the defined kinds, ${names.join(" / ")},`);
+    expect(spec).toContain(`in a fixed order: ${names.join(", ")}.`);
+  });
+
+  test("the kind shu-triage keeps from taking the user's pull requests is a defined kind", () => {
+    const script = readFileSync(join(import.meta.dir, "..", "skills", "shu-triage", "triage.py"), "utf-8");
+    const guarded = [...script.matchAll(/t\["kind"\] != "([^"]+)"/g)].map(([, kind]) => kind);
+    expect(guarded.length).toBe(1);
+    expect(isDefinedKind(guarded[0])).toBe(true);
   });
 
   test("kinds with the same count are ordered by code unit, not by task ID", () => {
