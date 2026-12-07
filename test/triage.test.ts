@@ -651,9 +651,9 @@ describe("shu-triage: the user's own pull requests", () => {
     expect(stdout).toContain(`${REPO}#6  XMNO-55 other`);
   });
 
-  test("a review task never takes one of the user's own pull requests", async () => {
+  test("a review-request task never takes one of the user's own pull requests", async () => {
     const home = tempHome();
-    const review = await create(home, { title: "Review", kind: "review", refs: ["ABC-7", `${REPO}#1`] });
+    const review = await create(home, { title: "Review", kind: "review-request", refs: ["ABC-7", `${REPO}#1`] });
 
     const { stdout } = await triage(home, {
       open: [{ number: 9, title: "ABC-7: follow-up" }],

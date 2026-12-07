@@ -42,7 +42,7 @@ The root is `~/.shu`. The `SHU_HOME` environment variable overrides it (tests mu
 ---
 id: 20261001-aoi-kitsune
 title: Investigate double-charged payments
-kind: bug-investigation
+kind: bug
 status: waiting
 note: Waiting for the payment provider to reply
 refs:
@@ -61,7 +61,7 @@ updated: 2026-10-01T12:34:56+09:00
 |---|---|---|---|
 | `id` | string | ✓ | Assigned by SHU (§4). Cannot be changed by input |
 | `title` | string | ✓ | A one-line heading. Must not be empty |
-| `kind` | string | ✓ | The kind of task. Free-form, but the suggested values are `review` / `pr-followup` / `bug-investigation` / `alert-investigation` / `fix-request` / `ticket`. `shu kinds` (§6.8) lists the kinds already in use, so that a writer can reuse one instead of adding a near-duplicate |
+| `kind` | string | ✓ | The kind of task. Free-form, but a writer picks one of the defined kinds, `review-request` / `feature` / `bug` / `alert` / `research` / `chore` / `other`, whose meanings `shu kinds` (§6.8) prints. Programs filter on kind (a review inbox reads `review-request` as a request to review someone else's pull request), so a kind used for work it does not mean makes them read the task wrongly |
 | `status` | enum | ✓ | `todo` (not started) / `open` (in progress) / `waiting` (blocked on someone else) / `done` / `dropped` |
 | `note` | string | | One line, with no control characters, that says where the task stands: why it is in its status, such as who a `waiting` task is waiting on, or the next step of an `open` one. `list` shows it, and `log` prints it after every entry (§6.5). Cleared when the status changes without a new note (§6.3, §6.9) |
 | `refs` | (string \| `{ref, label}`)[] | | Normalized refs (§5), each with an optional label. No duplicates. A ref with a label is written as a mapping, one without as the ref alone |
@@ -161,7 +161,7 @@ Output shape with `--json`:
 | `log` | `{"id", "entry": {"at", "author", "message"}, "task": <task>}` (without `body`) |
 | `artifact` | `{"id", "name", "path"}` |
 | `path` | `{"id", "path"}` |
-| `kinds` | `{"kinds": [{"kind", "count"}]}` |
+| `kinds` | `{"kinds": [{"kind", "count", "description"}]}` (`description` is `""` for a kind that is not defined) |
 | `--help`, or no command | `{"help": "<usage text>"}` (with a command, the usage of that command) |
 | `--version` | `{"version": "<version>"}` |
 
@@ -216,7 +216,7 @@ Creates or updates a task (upsert). Takes JSON from standard input.
 {
   "id": "20261001-aoi-kitsune",
   "title": "Investigate double-charged payments",
-  "kind": "bug-investigation",
+  "kind": "bug",
   "status": "waiting",
   "note": "Waiting for the payment provider to reply",
   "refs": [
@@ -291,9 +291,13 @@ Prints the absolute path of the task directory. Agents use it to read artifacts 
 
 ### 6.8 `shu kinds`
 
-Lists the kinds in use, with the number of tasks of each. Tasks of every status are counted.
+Lists the defined kinds, each with what it means and the number of its tasks, and then the other kinds in use, with an empty description. Tasks of every status are counted, and a defined kind with no task is listed with a count of 0.
 
-The order is descending by count. Kinds with the same count are in ascending order, compared by UTF-16 code unit (so uppercase sorts before lowercase), which does not depend on the locale.
+The meanings live only in the CLI, so the help, this spec, and the skill point to `shu kinds` instead of repeating them. Each one says what work the kind is for and names the neighboring kind it is most often confused with.
+
+The defined kinds come first, in a fixed order: `review-request`, `feature`, `bug`, `alert`, `research`, `chore`, `other`. The other kinds follow in descending order by count. Kinds with the same count are in ascending order, compared by UTF-16 code unit (so uppercase sorts before lowercase), which does not depend on the locale.
+
+The human-readable output is one kind per line: the kind, the count, and the description, in columns.
 
 ### 6.9 `shu status <status> <id>... [--note <text>]`
 

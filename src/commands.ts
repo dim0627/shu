@@ -57,7 +57,7 @@ export type TaskSummary = Pick<
 >;
 export type TaskDetail = TaskSummary & Pick<Task, "body">;
 export type SaveResult = "created" | "updated" | "matched";
-export type KindCount = { kind: string; count: number };
+export type KindCount = { kind: string; count: number; description: string };
 export type ArtifactSource = { path: string } | { data: Uint8Array };
 
 const DEFAULT_STATUSES: Status[] = ["open", "waiting"];
@@ -97,13 +97,55 @@ export function list(
   return { tasks: tasks.map(summary) };
 }
 
+// Each description names the neighbor a writer is most likely to confuse it with: programs filter on
+// kind, so a task saved under the wrong one is read as something it is not
+export const KINDS: readonly { kind: string; description: string }[] = [
+  {
+    kind: "review-request",
+    description:
+      "Reviewing someone else's pull request that you were asked to review. Not the reviews of your own pull request: those belong to its task",
+  },
+  {
+    kind: "feature",
+    description:
+      "Building or changing something, of any size: a feature, an improvement, a refactor, CI, tooling, docs, a design, filing tickets. Not a defect (bug) or a dependency update (chore)",
+  },
+  {
+    kind: "bug",
+    description:
+      "Diagnosing and fixing one defect: a user report, a support inquiry, a QA report, a bug ticket, or something that may be a defect. Not what production monitoring raised (alert)",
+  },
+  {
+    kind: "alert",
+    description:
+      "Work that production monitoring started: an alert, an incident, error tracker triage, a periodic metrics review. Not a report from one user (bug)",
+  },
+  {
+    kind: "research",
+    description:
+      "Answering a question that is not a defect: looking something up, comparing options, a consultation. The work that follows the answer is a task of its own",
+  },
+  {
+    kind: "chore",
+    description:
+      "Routine upkeep that changes no behavior: dependency updates and their alerts, data migrations, recurring routines. A change of behavior is a feature",
+  },
+  {
+    kind: "other",
+    description:
+      "Work that is not software development: writing, a talk, notes from a conversation. Not a place for development work that is hard to place",
+  },
+];
+
 export function kinds(ctx: Ctx): { kinds: KindCount[] } {
-  const counts = new Map<string, number>();
+  const counts = new Map<string, number>(KINDS.map(({ kind }) => [kind, 0]));
   for (const { kind } of loadTasks(ctx.home)) counts.set(kind, (counts.get(kind) ?? 0) + 1);
-  const kinds = [...counts]
-    .map(([kind, count]) => ({ kind, count }))
+  const defined = KINDS.map(({ kind, description }) => ({ kind, count: counts.get(kind) ?? 0, description }));
+  const others = [...counts]
+    .filter(([kind]) => !KINDS.some((known) => known.kind === kind))
+    .map(([kind, count]) => ({ kind, count, description: "" }))
     .sort((a, b) => b.count - a.count || (a.kind < b.kind ? -1 : 1));
-  return { kinds };
+  return { kinds: [...defined, ...others] };
 }
 
 // logLimit keeps the last entries; log_total still counts them all, so a shortened log does not

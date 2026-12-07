@@ -54,7 +54,8 @@ const USAGE = {
   path: `  shu path <id>
       Print the absolute path of the task directory`,
   kinds: `  shu kinds
-      List the kinds in use, with the number of tasks of each`,
+      List the defined kinds with what each means, then any other kind in use,
+      with the number of tasks of each`,
 };
 
 const WHEN_TO_LOG = `When to log, for an agent working on a task: log what you learn when you learn it,
@@ -79,8 +80,8 @@ Common options:
   --version    Show the version
 
 <id>     The full ID (20261001-aoi-kitsune) or just its words (aoi-kitsune)
-kind     Free-form. Reuse one that "shu kinds" lists before adding a new one. Suggested:
-         review / pr-followup / bug-investigation / alert-investigation / fix-request / ticket
+kind     Free-form, but pick one of the defined kinds that "shu kinds" describes:
+         review-request / feature / bug / alert / research / chore / other
 status   todo (not started) / open (in progress) / waiting (blocked on someone else) /
          done / dropped
 note     One line, no control characters, that says where the task stands: why it is in

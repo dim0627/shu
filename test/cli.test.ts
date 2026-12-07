@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import * as commands from "../src/commands";
+import { KINDS } from "../src/commands";
 import { idWords } from "../src/id";
 import { STATUSES } from "../src/task";
 import { cleanupHomes, create, shu, shuJson, tempHome, testCtx } from "./helpers";
@@ -128,13 +129,17 @@ describe("--json output shape (the contract)", () => {
     const { exitCode, stderr, json } = await shuJson(home, ["kinds"]);
     expect(exitCode).toBe(0);
     expect(stderr).toBe("");
-    expect(json).toEqual({ kinds: [{ kind: "ticket", count: 1 }] });
+    expect(json.kinds.at(-1)).toEqual({ kind: "ticket", count: 1, description: "" });
+    for (const entry of json.kinds) {
+      expect(Object.keys(entry)).toEqual(["kind", "count", "description"]);
+      expect(entry).toEqual({ kind: expect.any(String), count: expect.any(Number), description: expect.any(String) });
+    }
   });
 
-  test("kinds returns a kinds array even when empty", async () => {
+  test("kinds lists the defined kinds even when the store is empty", async () => {
     const { exitCode, json } = await shuJson(tempHome(), ["kinds"]);
     expect(exitCode).toBe(0);
-    expect(json).toEqual({ kinds: [] });
+    expect(json).toEqual({ kinds: KINDS.map(({ kind, description }) => ({ kind, count: 0, description })) });
   });
 
   test("--help and --version", async () => {
@@ -371,14 +376,39 @@ describe("status", () => {
 });
 
 describe("kinds", () => {
-  test("counts tasks of every status, most used first", async () => {
+  const counts = (kinds: { kind: string; count: number }[]) => kinds.map(({ kind, count }) => [kind, count]);
+
+  test("the defined kinds come first in a fixed order, then the others, most used first", async () => {
     const home = tempHome();
     await create(home, { title: "a", kind: "ticket" });
     for (const status of STATUSES) await create(home, { title: status, kind: "review", status });
-    expect((await shuJson(home, ["kinds"])).json.kinds).toEqual([
-      { kind: "review", count: STATUSES.length },
-      { kind: "ticket", count: 1 },
+    await create(home, { title: "c", kind: "chore" });
+    await create(home, { title: "d", kind: "chore" });
+    await create(home, { title: "e", kind: "bug" });
+    expect(counts((await shuJson(home, ["kinds"])).json.kinds)).toEqual([
+      ["review-request", 0],
+      ["feature", 0],
+      ["bug", 1],
+      ["alert", 0],
+      ["research", 0],
+      ["chore", 2],
+      ["other", 0],
+      ["review", STATUSES.length],
+      ["ticket", 1],
     ]);
+  });
+
+  test("every defined kind says what it is for and names the kind it is confused with", () => {
+    expect(KINDS.map(({ kind }) => kind)).toEqual(["review-request", "feature", "bug", "alert", "research", "chore", "other"]);
+    for (const { description } of KINDS) {
+      expect(description).not.toBe("");
+      expect(description).not.toContain("\n");
+    }
+    const neighbor = Object.fromEntries(KINDS.map(({ kind, description }) => [kind, description]));
+    expect(neighbor.feature).toContain("(bug)");
+    expect(neighbor.feature).toContain("(chore)");
+    expect(neighbor.bug).toContain("(alert)");
+    expect(neighbor.alert).toContain("(bug)");
   });
 
   test("kinds with the same count are ordered by code unit, not by task ID", () => {
@@ -390,17 +420,19 @@ describe("kinds", () => {
     });
     // Tasks are read in ID order, so this order is what the result would be without the tie-break
     expect(ids).toEqual([...ids].sort());
-    expect(commands.kinds(ctx).kinds.map(({ kind }) => kind)).toEqual(["Ticket", "bug", "ticket"]);
+    expect(commands.kinds(ctx).kinds.map(({ kind }) => kind).slice(KINDS.length)).toEqual(["Ticket", "ticket"]);
   });
 
-  test("the human-readable output is one kind per line, with the counts in one column", async () => {
+  test("the human-readable output is one kind per line, with the counts and the descriptions in columns", async () => {
     const home = tempHome();
-    await create(home, { title: "a", kind: "bug" });
-    await create(home, { title: "b", kind: "pr-followup" });
-    await create(home, { title: "c", kind: "pr-followup" });
+    for (let i = 0; i < 10; i++) await create(home, { title: `b${i}`, kind: "bug" });
     await create(home, { title: "d", kind: "レビュー" });
-    expect((await shu(home, ["kinds"])).stdout).toBe("pr-followup  2\nbug          1\nレビュー     1\n");
-    expect((await shu(tempHome(), ["kinds"])).stdout).toBe("No tasks\n");
+    const lines = (await shu(home, ["kinds"])).stdout.split("\n");
+    const description = (kind: string) => KINDS.find((known) => known.kind === kind)?.description;
+    expect(lines[0]).toBe(`review-request  0   ${description("review-request")}`);
+    expect(lines[2]).toBe(`bug             10  ${description("bug")}`);
+    expect(lines[7]).toBe("レビュー        1");
+    expect(lines.slice(8)).toEqual([""]);
   });
 });
 
@@ -712,7 +744,7 @@ describe("help", () => {
     expect((await shu(home, ["save", "--help"])).stdout).not.toContain("When to log");
   });
 
-  test("the usage names the kinds command, every status, and the suggested kinds", async () => {
+  test("the usage names the kinds command, every status, and the defined kinds", async () => {
     const { stdout } = await shu(tempHome(), ["--help"]);
     // The entry for a term: its line and the indented lines that continue it
     const entry = (term: string) => stdout.match(new RegExp(`^${term} .*(?:\\n {2,}.*)*`, "m"))?.[0] ?? "";
@@ -720,9 +752,7 @@ describe("help", () => {
     expect(stdout).toMatch(/^  shu status <status> <id>\.\.\. \[--note <text>\]$/m);
     expect(entry("note")).toContain("shu list");
     for (const status of STATUSES) expect(entry("status")).toContain(status);
-    for (const kind of ["review", "pr-followup", "bug-investigation", "alert-investigation", "fix-request", "ticket"]) {
-      expect(entry("kind")).toContain(kind);
-    }
+    for (const { kind } of KINDS) expect(entry("kind")).toContain(kind);
   });
 
   test("--version", async () => {

@@ -61,7 +61,7 @@ Chrome does not let an extension run programs, so the extension asks `browser/ho
 # Create a task. The JSON comes from standard input.
 echo '{
   "title": "Investigate double-charged payments",
-  "kind": "bug-investigation",
+  "kind": "bug",
   "refs": ["https://github.com/example-org/example-repo/pull/482"]
 }' | shu save
 # => created 20261001-aoi-kitsune
@@ -104,7 +104,7 @@ shu find --ref ABC-123
 | `shu log <id> [message] [--author <name>] [--note <text>]` | Append one log entry, then print the task's note. Reads the message from standard input if omitted. `--note` also sets the note. A message that starts with `-` goes after `--` (`shu log <id> -- "- a bullet"`) or on standard input. The message is Markdown kept to `- ` bullets, `code`, and links. |
 | `shu artifact <id> <file> [--name <name>] [--force]` | Copy a file into the task. Use `-` to read from standard input (requires `--name`). |
 | `shu path <id>` | Print the absolute path of the task directory. |
-| `shu kinds` | List the kinds in use, with the number of tasks of each. |
+| `shu kinds` | List the defined kinds with what each means, then any other kind in use, with the number of tasks of each. |
 
 Every command accepts `--json`. Run `shu --help` for the full usage text, or `shu <command> --help` for one command.
 
@@ -129,7 +129,7 @@ Updates by `id` are partial: only the fields you pass are changed, except that a
 |---|---|
 | `id` | Assigned by SHU. Cannot be changed. |
 | `title` | One line, not empty. |
-| `kind` | Free-form, one line. Suggested values: `review`, `pr-followup`, `bug-investigation`, `alert-investigation`, `fix-request`, `ticket`. `shu kinds` lists the ones already in use. |
+| `kind` | Free-form, one line. Pick one of the defined kinds: `review-request`, `feature`, `bug`, `alert`, `research`, `chore`, `other`. `shu kinds` prints what each means. |
 | `status` | `todo` (not started), `open` (in progress), `waiting` (blocked on someone else), `done`, or `dropped`. |
 | `note` | One line, with no control characters, that says where the task stands: why it is in its status, such as who a `waiting` task is waiting on, or the next step of an `open` one. `shu list` shows it after the title, and `shu log` prints it after every entry. Cleared when the status changes without a new note. |
 | `refs` | Normalized references, each with an optional one-line label. Each reference belongs to at most one task. With `--json`, `refs` lists the references and `ref_labels` maps each labeled one to its label. |
@@ -194,7 +194,7 @@ With `--json`, a command prints JSON to standard output and nothing else. Field 
 | `log` | `{"id", "entry": {"at", "author", "message"}, "task": <task>}` (without `body`) |
 | `artifact` | `{"id", "name", "path"}` |
 | `path` | `{"id", "path"}` |
-| `kinds` | `{"kinds": [{"kind", "count"}]}` |
+| `kinds` | `{"kinds": [{"kind", "count", "description"}]}` |
 | `--help` | `{"help": "<usage text>"}` |
 | `--version` | `{"version": "<version>"}` |
 
