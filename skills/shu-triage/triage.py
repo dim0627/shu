@@ -418,8 +418,8 @@ def main():
                 closed_with_open_pr.append((pr, owner))
             continue
         owners = [key_owner[k] for k in title_keys(pr["title"]) if k in key_owner]
-        # A review task holds someone else's pull requests, so it never takes one of the user's own
-        target = next((t for t in owners if t["status"] in ACTIVE and t["kind"] != "review"), None)
+        # A review-request task holds someone else's pull requests, so it never takes one of the user's own
+        target = next((t for t in owners if t["status"] in ACTIVE and t["kind"] != "review-request"), None)
         closed = next((t for t in owners if t["status"] not in ACTIVE), None)
         if target:
             title_matched.setdefault(target["id"], []).append(pair)

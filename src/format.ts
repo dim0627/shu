@@ -17,9 +17,11 @@ export function formatList(tasks: TaskSummary[]): string {
 }
 
 export function formatKinds(kinds: KindCount[]): string {
-  if (kinds.length === 0) return "No tasks";
-  const width = widest(kinds.map(({ kind }) => kind));
-  return kinds.map(({ kind, count }) => `${pad(kind, width)}  ${count}`).join("\n");
+  const kindWidth = widest(kinds.map(({ kind }) => kind));
+  const countWidth = widest(kinds.map(({ count }) => String(count)));
+  return kinds
+    .map(({ kind, count, description }) => `${pad(kind, kindWidth)}  ${pad(String(count), countWidth)}  ${description}`.trimEnd())
+    .join("\n");
 }
 
 export function formatTask(task: TaskDetail): string {
