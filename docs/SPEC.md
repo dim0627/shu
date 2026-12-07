@@ -17,7 +17,7 @@ SHU (朱) is a local task store CLI through which humans and AI agents (mainly C
 
 | Concept | Description |
 |---|---|
-| Task | A unit of work: a review request, review feedback on your own PR, a bug investigation, an alert investigation, a fix request, an assigned ticket, and so on |
+| Task | A unit of work: reviewing someone else's pull request, building or changing something, fixing a bug, handling an alert, and so on |
 | Ref | A pointer to where a task came from. A task can have several refs (for example, work that grew from a Slack thread into a ticket and then a PR), or none (work that started in a conversation with an agent; a ref is added when a ticket or a PR appears). A ref can carry a label, one line on what it is to the task (a child ticket for the client API, the PR that fixes it), because most refs name their page only by an ID |
 | Log | A chronological record of what happened to a task and what was learned. Append-only |
 | Artifact | A file attached to a task: a brief, an investigation report, a fix plan, and so on |
@@ -61,7 +61,7 @@ updated: 2026-10-01T12:34:56+09:00
 |---|---|---|---|
 | `id` | string | ✓ | Assigned by SHU (§4). Cannot be changed by input |
 | `title` | string | ✓ | A one-line heading. Must not be empty |
-| `kind` | string | ✓ | The kind of task. Free-form, but a writer picks one of the defined kinds, `review-request` / `feature` / `bug` / `alert` / `research` / `chore` / `other`, whose meanings `shu kinds` (§6.8) prints. Programs filter on kind (a review inbox reads `review-request` as a request to review someone else's pull request), so a kind used for work it does not mean makes them read the task wrongly |
+| `kind` | string | ✓ | The kind of task. Free-form, but a writer picks one of the defined kinds, `review-request` / `feature` / `bug` / `alert` / `research` / `chore` / `other`, whose meanings `shu kinds` (§6.8) prints. Programs filter on kind (shu-triage reads `review-request`, §10.1), so a kind used for work it does not mean makes them read the task wrongly. `save` warns about a kind that is not defined (§6.3) |
 | `status` | enum | ✓ | `todo` (not started) / `open` (in progress) / `waiting` (blocked on someone else) / `done` / `dropped` |
 | `note` | string | | One line, with no control characters, that says where the task stands: why it is in its status, such as who a `waiting` task is waiting on, or the next step of an `open` one. `list` shows it, and `log` prints it after every entry (§6.5). Cleared when the status changes without a new note (§6.3, §6.9) |
 | `refs` | (string \| `{ref, label}`)[] | | Normalized refs (§5), each with an optional label. No duplicates. A ref with a label is written as a mapping, one without as the ref alone |
@@ -161,7 +161,7 @@ Output shape with `--json`:
 | `log` | `{"id", "entry": {"at", "author", "message"}, "task": <task>}` (without `body`) |
 | `artifact` | `{"id", "name", "path"}` |
 | `path` | `{"id", "path"}` |
-| `kinds` | `{"kinds": [{"kind", "count", "description"}]}` (`description` is `""` for a kind that is not defined) |
+| `kinds` | `{"kinds": [{"kind", "count", "description"}]}` (every defined kind is listed, with a count of 0 when unused; `description` is `""` for a kind that is not defined) |
 | `--help`, or no command | `{"help": "<usage text>"}` (with a command, the usage of that command) |
 | `--version` | `{"version": "<version>"}` |
 
@@ -254,6 +254,8 @@ Matched saves (a save without `id` that resolves to an existing task):
 
 The output includes a field that tells whether the task was created, updated, or matched by dedupe (`"result": "created" | "updated" | "matched"`). `skipped` is an empty array unless the save matched.
 
+When a save that is not matched leaves the task with a kind that is not defined (§6.8), it prints a warning on standard error that names the kind. The save itself succeeds, and standard output is the same, also with `--json`.
+
 ### 6.4 `shu find --ref <ref>`
 
 Looks up a task from a ref. The input goes through the normalization in §5 before matching. If nothing is found, the exit code is non-zero. With `--json` the exit code is also non-zero and the output is `{"error": {"code": "not_found", ...}}` (so that the error shape matches the other commands and callers can branch on the exit code alone).
@@ -293,7 +295,9 @@ Prints the absolute path of the task directory. Agents use it to read artifacts 
 
 Lists the defined kinds, each with what it means and the number of its tasks, and then the other kinds in use, with an empty description. Tasks of every status are counted, and a defined kind with no task is listed with a count of 0.
 
-The meanings live only in the CLI, so the help, this spec, and the skill point to `shu kinds` instead of repeating them. Each one says what work the kind is for and names the neighboring kind it is most often confused with.
+The meanings live only in the CLI, so the help, this spec, and the skill point to `shu kinds` instead of repeating them. Each one says what work the kind is for and names, in parentheses, the kind it is most often confused with.
+
+The kinds suggested before the defined ones map to them as follows: `review` to `review-request`; `bug-investigation` to `bug`; `alert-investigation` to `alert`; `pr-followup` to the kind of the task of that pull request; `fix-request` and `ticket` to `feature`, or to `bug` when the work fixes a defect. Nothing renames a stored task: rename one with a `save` by `id` that gives the new `kind`. Until then, a program that filters on the new kind does not see it (shu-triage joins one of the user's own pull requests to an old `review` task, §10.1).
 
 The defined kinds come first, in a fixed order: `review-request`, `feature`, `bug`, `alert`, `research`, `chore`, `other`. The other kinds follow in descending order by count. Kinds with the same count are in ascending order, compared by UTF-16 code unit (so uppercase sorts before lowercase), which does not depend on the locale.
 
@@ -371,7 +375,7 @@ A task is a hand-written copy of facts that live elsewhere (a pull request, a de
 - When such a task's note, body, or log says a change is to go into code and none of its pull requests is merged into the default branch, the skill has the agent check the default branch of a clone. A merged pull request whose base is not today's default branch says `into <branch>` on its line: a stacked pull request, or one merged before the default branch was renamed, since GitHub keeps the old base name
 - The skill does not have the agent add a URL from the note, body, or log as a ref: a ref belongs to one task (§5), and such a URL is often a shared document or someone else's pull request, which would then count toward this task's marks. The `shu` skill's rule on refs decides which places of the work are refs
 - One of the user's own pull requests that no task refs:
-  - joins a task in hand when its title carries the key of one of that task's `linear` refs, read the way §5 normalizes a key (any case, leading zeros dropped). It then counts toward that task's marks and is printed as matched by title. A `review` task is never joined this way, because its pull requests are someone else's. A merged pull request joined only by its title drops out when it leaves the 14-day search, so the skill tells the agent to add the ref
+  - joins a task in hand when its title carries the key of one of that task's `linear` refs, read the way §5 normalizes a key (any case, leading zeros dropped). It then counts toward that task's marks and is printed as matched by title. A `review-request` task is never joined this way, because its pull requests are someone else's. A merged pull request joined only by its title drops out when it leaves the 14-day search, so the skill tells the agent to add the ref
   - otherwise, when open: listed if it was created in the last 30 days, counted if older
   - otherwise, when merged: counted, unless its title carries the key of a closed task
 - An open pull request of the user's that belongs to a `done` or `dropped` task, by a ref or by its title, is listed
