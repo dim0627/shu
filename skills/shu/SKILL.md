@@ -42,9 +42,6 @@ holds closed tasks too. If the same work is there, update that task by `id`.
 only thing that keeps it from becoming two. When a PR or a ticket appears later,
 add its ref to the existing task by `id` instead of creating another.
 
-Pick the kind from `shu kinds`, which says what each one means. Programs filter
-on kind, so a kind picked by its name alone makes them read the task wrongly.
-
 ## Cheatsheet
 
 ```sh

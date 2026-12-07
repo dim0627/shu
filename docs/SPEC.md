@@ -254,7 +254,7 @@ Matched saves (a save without `id` that resolves to an existing task):
 
 The output includes a field that tells whether the task was created, updated, or matched by dedupe (`"result": "created" | "updated" | "matched"`). `skipped` is an empty array unless the save matched.
 
-When a save that is not matched leaves the task with a kind that is not defined (§6.8), it prints a warning on standard error that names the kind. The save itself succeeds, and standard output is the same, also with `--json`.
+When a save applies a `kind` from its input that is not defined (§6.8), it prints a warning on standard error that names the kind. A save without `kind`, and a matched save, which skips it, print none. The save itself succeeds, and standard output is the same, also with `--json`.
 
 ### 6.4 `shu find --ref <ref>`
 
@@ -297,7 +297,7 @@ Lists the defined kinds, each with what it means and the number of its tasks, an
 
 The meanings live only in the CLI, so the help, this spec, and the skill point to `shu kinds` instead of repeating them. Each one says what work the kind is for and names, in parentheses, the kind it is most often confused with.
 
-The kinds suggested before the defined ones map to them as follows: `review` to `review-request`; `bug-investigation` to `bug`; `alert-investigation` to `alert`; `pr-followup` to the kind of the task of that pull request; `fix-request` and `ticket` to `feature`, or to `bug` when the work fixes a defect. Nothing renames a stored task: rename one with a `save` by `id` that gives the new `kind`. Until then, a program that filters on the new kind does not see it (shu-triage joins one of the user's own pull requests to an old `review` task, §10.1).
+The kinds suggested before the defined ones map to them as follows: `review` to `review-request`; `bug-investigation` to `bug`; `alert-investigation` to `alert`; `pr-followup` to the kind of the task of that pull request; `fix-request` and `ticket` to `feature`, or to `bug` when the work fixes a defect. Nothing renames a stored task: rename one with a `save` by `id` that gives the new `kind`. Like every such save, it sets `updated`, which moves the task up in `list` and makes its earlier log entries older than `updated` (§10.1). Until then, a program that filters on the new kind does not see it (shu-triage joins one of the user's own pull requests to an old `review` task, §10.1).
 
 The defined kinds come first, in a fixed order: `review-request`, `feature`, `bug`, `alert`, `research`, `chore`, `other`. The other kinds follow in descending order by count. Kinds with the same count are in ascending order, compared by UTF-16 code unit (so uppercase sorts before lowercase), which does not depend on the locale.
 

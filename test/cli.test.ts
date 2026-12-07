@@ -401,11 +401,22 @@ describe("kinds", () => {
 
   test("every defined kind says what it is for and names, in parentheses, a kind it is confused with", () => {
     expect(KINDS.map(({ kind }) => kind)).toEqual(["review-request", "feature", "bug", "alert", "research", "chore", "other"]);
-    for (const { kind, description } of KINDS) {
-      expect(description).not.toContain("\n");
-      const named = [...description.matchAll(/\(([^)]*)\)/g)].flatMap(([, inside]) => inside.split(/,? (?:or )?/));
-      expect(named.filter((name) => name !== kind && isDefinedKind(name)).length).toBeGreaterThan(0);
-    }
+    const named = Object.fromEntries(
+      KINDS.map(({ kind, description }) => [
+        kind,
+        [...description.matchAll(/\(([^)]*)\)/g)].flatMap(([, inside]) => inside.split(/,? (?:or )?/)),
+      ]),
+    );
+    expect(named).toEqual({
+      "review-request": ["feature", "bug"],
+      feature: ["bug", "chore"],
+      bug: ["alert"],
+      alert: ["bug"],
+      research: ["bug"],
+      chore: ["feature"],
+      other: ["feature", "bug", "alert", "research", "chore"],
+    });
+    for (const { description } of KINDS) expect(description).not.toContain("\n");
   });
 
   test("a kind that differs from a defined one only in case is another kind", async () => {
@@ -425,15 +436,22 @@ describe("kinds", () => {
     expect(text).toBe(`bug${" ".repeat(18)}100  d\nalert-investigation  1    e`);
   });
 
-  test("save warns on standard error about a kind that is not defined", async () => {
+  test("save warns on standard error about a kind it is given that is not defined", async () => {
     const home = tempHome();
-    const undefinedKind = await shu(home, ["save"], JSON.stringify({ title: "a", kind: "ticket", refs: ["abc-1"] }));
-    expect(undefinedKind.exitCode).toBe(0);
-    expect(undefinedKind.stderr).toBe('shu: kind "ticket" is not a defined kind (see "shu kinds")\n');
-    const json = await shu(home, ["save", "--json"], JSON.stringify({ title: "b", kind: "chore" }));
-    expect(json.stderr).toBe("");
-    expect(JSON.parse(json.stdout).result).toBe("created");
-    // A matched save does not apply kind, so it has nothing to warn about
+    const warning = 'shu: warning: kind "ticket" is not a defined kind (see "shu kinds")\n';
+    const created = await shu(home, ["save"], JSON.stringify({ title: "a", kind: "ticket", refs: ["abc-1"] }));
+    expect(created.exitCode).toBe(0);
+    expect(created.stderr).toBe(warning);
+    const id = (await shuJson(home, ["find", "--ref", "abc-1"])).json.task.id;
+
+    const json = await shu(home, ["save", "--json"], JSON.stringify({ id, kind: "ticket" }));
+    expect(json.stderr).toBe(warning);
+    expect(JSON.parse(json.stdout).result).toBe("updated");
+
+    const defined = await shu(home, ["save", "--json"], JSON.stringify({ title: "b", kind: "chore" }));
+    expect(defined.stderr).toBe("");
+    // The stored kind was not the writer's choice in these
+    expect((await shu(home, ["save"], JSON.stringify({ id, note: "n" }))).stderr).toBe("");
     const matched = await shu(home, ["save"], JSON.stringify({ title: "c", kind: "ticket", refs: ["abc-1"] }));
     expect(matched.stderr).toBe("");
   });
@@ -795,7 +813,7 @@ describe("help", () => {
     expect(stdout).toMatch(/^  shu status <status> <id>\.\.\. \[--note <text>\]$/m);
     expect(entry("note")).toContain("shu list");
     for (const status of STATUSES) expect(entry("status")).toContain(status);
-    for (const { kind } of KINDS) expect(entry("kind")).toContain(kind);
+    expect(entry("kind")).toContain(KINDS.map(({ kind }) => kind).join(" / "));
   });
 
   test("--version", async () => {

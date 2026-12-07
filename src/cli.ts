@@ -30,7 +30,9 @@ const USAGE = {
       their labels are merged and nothing else changes. "skipped" lists the
       fields that were not applied; save again with the id to apply them.
       Otherwise a new task is created (title and kind required; status defaults
-      to open, so pass todo for work that is not started)`,
+      to open, so pass todo for work that is not started).
+      A kind that "shu kinds" does not define is saved, with a warning on
+      standard error`,
   status: `  shu status <status> <id>... [--note <text>]
       Set the status of one or more tasks (shu status done aoi-kitsune akai-tsuru).
       Nothing is changed if any <id> does not name a task.
@@ -226,10 +228,12 @@ async function dispatch(argv: string[]): Promise<Output> {
     }
     case "save": {
       expectPositionals(positionals, 0, 0, "save [--remove-ref <ref>]...  (JSON on standard input)");
-      const data = commands.save(ctx, await Bun.stdin.text(), (values["remove-ref"] as string[]) ?? []);
-      // A matched save does not apply kind, so the kind it shows is not the writer's choice
-      if (data.result !== "matched" && !commands.isDefinedKind(data.task.kind)) {
-        console.error(`shu: kind "${data.task.kind}" is not a defined kind (see "shu kinds")`);
+      const input = await Bun.stdin.text();
+      const data = commands.save(ctx, input, (values["remove-ref"] as string[]) ?? []);
+      // Only a kind the writer gave and save applied is the writer's choice: a matched save never applies it
+      const kindGiven = data.result !== "matched" && "kind" in JSON.parse(input);
+      if (kindGiven && !commands.isDefinedKind(data.task.kind)) {
+        console.error(`shu: warning: kind "${data.task.kind}" is not a defined kind (see "shu kinds")`);
       }
       const skipped =
         data.skipped.length > 0 ? ` (not applied: ${data.skipped.join(", ")}; save with the id to apply)` : "";
